@@ -18,10 +18,14 @@ class LineNumberCanvas(tk.Canvas):
         self.bg = "#f0f0f0"
         self.fg = "#666666"
         self.configure(bg=self.bg)
+        self._scroll_offset = 0
     
     def attach(self, text_widget, font_obj):
         self.text_widget = text_widget
         self.font = font_obj
+    
+    def set_scroll_offset(self, offset):
+        self._scroll_offset = offset
     
     def redraw(self, *args):
         if not self.text_widget or not self.font:
@@ -29,33 +33,48 @@ class LineNumberCanvas(tk.Canvas):
         
         self.delete("all")
         
-        # Get the first visible line
-        first_line = self.text_widget.index("@0,0")
-        first_line_num = int(first_line.split(".")[0])
-        
-        # Get the last visible line
-        last_line = self.text_widget.index("@0,%d" % self.text_widget.winfo_height())
-        last_line_num = int(last_line.split(".")[0])
+        # Get total number of lines
+        total_lines = int(self.text_widget.index("end-1c").split(".")[0])
         
         # Get font metrics
         line_height = self.font.metrics("linespace")
         
-        # Draw line numbers
-        for line_num in range(first_line_num, last_line_num + 2):
-            # Get the y-coordinate of the line
-            dline = self.text_widget.dlineinfo("%d.0" % line_num)
-            if dline is None:
-                continue
+        # Calculate canvas height needed
+        canvas_height = total_lines * line_height
+        self.config(scrollregion=(0, 0, self.winfo_width(), canvas_height))
+        
+        # Get the current view position from the text widget
+        # We need to sync the line numbers with the text widget's scrolling
+        try:
+            # Get the first visible line
+            first_visible = self.text_widget.index("@0,0")
+            first_line = int(first_visible.split(".")[0])
             
-            y = dline[1]
-            # Draw line number
-            self.create_text(
-                self.winfo_width() - 5, y,
-                anchor=tk.NE,
-                text=str(line_num),
-                font=self.font,
-                fill=self.fg
-            )
+            # Get the y-coordinate of the first visible line
+            dline = self.text_widget.dlineinfo(f"{first_line}.0")
+            if dline:
+                # Calculate the offset based on the actual visible position
+                y_offset = -dline[1]
+            else:
+                y_offset = 0
+        except:
+            first_line = 1
+            y_offset = 0
+        
+        # Draw line numbers for all lines
+        for line_num in range(1, total_lines + 1):
+            # Calculate y position
+            y = (line_num - 1) * line_height + y_offset
+            
+            # Only draw if it's within the visible area
+            if y > -line_height and y < self.winfo_height() + line_height:
+                self.create_text(
+                    self.winfo_width() - 5, y,
+                    anchor=tk.NE,
+                    text=str(line_num),
+                    font=self.font,
+                    fill=self.fg
+                )
 
 def toggle_line_numbers():
     global line_numbers_enabled
@@ -719,7 +738,13 @@ scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
 text_area = tk.Text(main_frame, wrap="word", undo=True, font=current_font, yscrollcommand=scrollbar.set)
 text_area.pack(side=tk.RIGHT, expand=True, fill="both", padx=2.5, pady=2.5)
 
-scrollbar.config(command=text_area.yview)
+# Custom scroll command to sync line numbers
+def custom_yview(*args):
+    text_area.yview(*args)
+    if line_numbers_enabled:
+        line_number_canvas.redraw()
+
+scrollbar.config(command=custom_yview)
 
 # Attach line number canvas to text area
 line_number_canvas.attach(text_area, current_font)
@@ -729,16 +754,23 @@ def update_line_numbers(event=None):
     if line_numbers_enabled:
         line_number_canvas.redraw()
 
-# Bind events to update line numbers
-text_area.bind("<KeyRelease>", update_line_numbers)
-text_area.bind("<ButtonRelease-1>", update_line_numbers)
-text_area.bind("<Configure>", update_line_numbers)
-text_area.bind("<<Scroll>>", update_line_numbers)
-scrollbar.bind("<B1-Motion>", update_line_numbers)
-scrollbar.bind("<ButtonRelease-1>", update_line_numbers)
+# Bind events to update line numbers - use add=True to append bindings
+text_area.bind("<KeyRelease>", update_line_numbers, add=True)
+text_area.bind("<KeyPress>", update_line_numbers, add=True)
+text_area.bind("<ButtonRelease-1>", update_line_numbers, add=True)
+text_area.bind("<Configure>", update_line_numbers, add=True)
+text_area.bind("<MouseWheel>", update_line_numbers, add=True)
+text_area.bind("<<Selection>>", update_line_numbers, add=True)
+
+# Also bind to text modification events
+text_area.bind("<<Modified>>", update_line_numbers, add=True)
 
 # Update line numbers after the window is created
-app.after(100, update_line_numbers)
+def initial_update():
+    app.update()
+    line_number_canvas.redraw()
+
+app.after(100, initial_update)
 
 menu = tk.Menu(app)
 app.config(menu=menu)
