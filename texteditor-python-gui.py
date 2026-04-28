@@ -17,64 +17,128 @@ class LineNumberCanvas(tk.Canvas):
         self.font = None
         self.bg = "#f0f0f0"
         self.fg = "#666666"
-        self.configure(bg=self.bg)
-        self._scroll_offset = 0
+        self.configure(bg=self.bg, highlightthickness=0)
     
     def attach(self, text_widget, font_obj):
         self.text_widget = text_widget
         self.font = font_obj
     
-    def set_scroll_offset(self, offset):
-        self._scroll_offset = offset
-    
     def redraw(self, *args):
         if not self.text_widget or not self.font:
             return
         
+        # Clear all existing line numbers
         self.delete("all")
         
-        # Get total number of lines
-        total_lines = int(self.text_widget.index("end-1c").split(".")[0])
-        
-        # Get font metrics
-        line_height = self.font.metrics("linespace")
-        
-        # Calculate canvas height needed
-        canvas_height = total_lines * line_height
-        self.config(scrollregion=(0, 0, self.winfo_width(), canvas_height))
-        
-        # Get the current view position from the text widget
-        # We need to sync the line numbers with the text widget's scrolling
         try:
-            # Get the first visible line
-            first_visible = self.text_widget.index("@0,0")
-            first_line = int(first_visible.split(".")[0])
+            # Get the text widget height
+            text_height = self.text_widget.winfo_height()
+            if text_height <= 1:
+                # Widget not yet mapped, try again later
+                return
             
-            # Get the y-coordinate of the first visible line
-            dline = self.text_widget.dlineinfo(f"{first_line}.0")
-            if dline:
-                # Calculate the offset based on the actual visible position
-                y_offset = -dline[1]
-            else:
-                y_offset = 0
-        except:
-            first_line = 1
-            y_offset = 0
-        
-        # Draw line numbers for all lines
-        for line_num in range(1, total_lines + 1):
-            # Calculate y position
-            y = (line_num - 1) * line_height + y_offset
+            # Get line height
+            line_height = self.font.metrics("linespace")
             
-            # Only draw if it's within the visible area
-            if y > -line_height and y < self.winfo_height() + line_height:
-                self.create_text(
-                    self.winfo_width() - 5, y,
-                    anchor=tk.NE,
-                    text=str(line_num),
-                    font=self.font,
-                    fill=self.fg
-                )
+            # Get total number of lines
+            total_lines = int(self.text_widget.index("end-1c").split(".")[0])
+            
+            # Get the current yview to understand scrolling
+            yview = self.text_widget.yview()
+            scroll_start = yview[0]
+            scroll_end = yview[1]
+            
+            # Calculate the visible range of lines
+            # First, estimate how many lines fit in the visible area
+            lines_visible = text_height // line_height + 2
+            
+            # Calculate the starting line based on scroll position
+            # This is an estimate, we'll refine it below
+            start_line_estimate = int(total_lines * scroll_start)
+            start_line_estimate = max(1, start_line_estimate)
+            
+            # Now let's find the actual first visible line
+            # We'll check from the estimate and go backward/forward
+            first_visible_line = 1
+            
+            # Try to find the line at the top of the visible area
+            try:
+                # Get the index at the top-left corner
+                top_index = self.text_widget.index("@0,0")
+                first_visible_line = int(top_index.split(".")[0])
+            except:
+                first_visible_line = 1
+            
+            # Now let's draw line numbers for visible lines
+            # We'll draw from first_visible_line to first_visible_line + lines_visible
+            # But we need to make sure we don't exceed total_lines
+            
+            for i in range(lines_visible + 5):
+                line_num = first_visible_line + i
+                if line_num > total_lines:
+                    break
+                
+                # Try to get the dlineinfo for this line
+                # Note: dlineinfo only works for visible lines
+                try:
+                    line_info = self.text_widget.dlineinfo(f"{line_num}.0")
+                    
+                    if line_info:
+                        # Line is visible, draw it at its actual y position
+                        y = line_info[1]
+                        
+                        # Check if y is within visible area
+                        if y > -line_height and y < text_height + line_height:
+                            self.create_text(
+                                self.winfo_width() - 8,
+                                y,
+                                anchor=tk.NE,
+                                text=str(line_num),
+                                font=self.font,
+                                fill=self.fg
+                            )
+                    else:
+                        # Line not visible, estimate position
+                        # This can happen if we're scrolling and line is just out of view
+                        pass
+                except Exception:
+                    continue
+            
+            # If no line numbers were drawn (e.g., at startup), draw lines 1 to N
+            drawn_count = len(self.find_all())
+            if drawn_count == 0 and total_lines > 0:
+                for line_num in range(1, min(total_lines + 1, lines_visible + 5)):
+                    y = (line_num - 1) * line_height
+                    if y < text_height + line_height:
+                        self.create_text(
+                            self.winfo_width() - 8,
+                            y,
+                            anchor=tk.NE,
+                            text=str(line_num),
+                            font=self.font,
+                            fill=self.fg
+                        )
+                        
+        except Exception as e:
+            # Fallback: simple line number drawing
+            try:
+                total_lines = int(self.text_widget.index("end-1c").split(".")[0])
+                line_height = self.font.metrics("linespace")
+                text_height = self.text_widget.winfo_height()
+                lines_visible = text_height // line_height + 2
+                
+                for line_num in range(1, min(total_lines + 1, lines_visible + 2)):
+                    y = (line_num - 1) * line_height
+                    self.create_text(
+                        self.winfo_width() - 8,
+                        y,
+                        anchor=tk.NE,
+                        text=str(line_num),
+                        font=self.font,
+                        fill=self.fg
+                    )
+            except Exception:
+                pass
 
 def toggle_line_numbers():
     global line_numbers_enabled
@@ -727,24 +791,26 @@ current_font = font.Font(family="Helvetica", size=12)
 main_frame = tk.Frame(app)
 main_frame.pack(expand=True, fill="both")
 
+# Create scrollbar that will be shared
+scrollbar = tk.Scrollbar(main_frame)
+scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
 # Create line number canvas
 line_number_canvas = LineNumberCanvas(main_frame, width=50)
 line_number_canvas.pack(side=tk.LEFT, fill=tk.Y)
 
-# Create text area with scrollbar
-scrollbar = tk.Scrollbar(main_frame)
-scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-
+# Create text area
 text_area = tk.Text(main_frame, wrap="word", undo=True, font=current_font, yscrollcommand=scrollbar.set)
 text_area.pack(side=tk.RIGHT, expand=True, fill="both", padx=2.5, pady=2.5)
 
-# Custom scroll command to sync line numbers
-def custom_yview(*args):
+# Custom scroll function to update both text and line numbers
+def on_scroll(*args):
+    # Get the current view position
     text_area.yview(*args)
-    if line_numbers_enabled:
-        line_number_canvas.redraw()
+    # Update line numbers immediately
+    update_line_numbers()
 
-scrollbar.config(command=custom_yview)
+scrollbar.config(command=on_scroll)
 
 # Attach line number canvas to text area
 line_number_canvas.attach(text_area, current_font)
@@ -754,23 +820,29 @@ def update_line_numbers(event=None):
     if line_numbers_enabled:
         line_number_canvas.redraw()
 
-# Bind events to update line numbers - use add=True to append bindings
+# Bind all relevant events to update line numbers
+# Use add=True to append to existing bindings
 text_area.bind("<KeyRelease>", update_line_numbers, add=True)
 text_area.bind("<KeyPress>", update_line_numbers, add=True)
+text_area.bind("<Button-1>", update_line_numbers, add=True)
 text_area.bind("<ButtonRelease-1>", update_line_numbers, add=True)
+text_area.bind("<B1-Motion>", update_line_numbers, add=True)
 text_area.bind("<Configure>", update_line_numbers, add=True)
 text_area.bind("<MouseWheel>", update_line_numbers, add=True)
 text_area.bind("<<Selection>>", update_line_numbers, add=True)
-
-# Also bind to text modification events
 text_area.bind("<<Modified>>", update_line_numbers, add=True)
 
-# Update line numbers after the window is created
-def initial_update():
-    app.update()
-    line_number_canvas.redraw()
+# Also bind to focus events
+text_area.bind("<FocusIn>", update_line_numbers, add=True)
+text_area.bind("<FocusOut>", update_line_numbers, add=True)
 
-app.after(100, initial_update)
+# Force update after window is mapped
+def force_update():
+    app.update()
+    update_line_numbers()
+
+app.after(100, force_update)
+app.after(500, force_update)
 
 menu = tk.Menu(app)
 app.config(menu=menu)
